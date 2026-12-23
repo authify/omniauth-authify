@@ -462,18 +462,50 @@ RSpec.describe OmniAuth::Strategies::Authify do
       end
     end
 
-    context "when userinfo raises a network error" do
+    context "when userinfo connection fails through Faraday" do
       before do
         stub_request(:get, OmniauthAuthifyTest::USERINFO_URL).to_raise(SocketError)
         start_request_phase
       end
 
-      it "preserves timeout/failed_to_connect classification" do
+      it "fails with timeout for the wrapped connection error" do
+        complete_callback
+
+        expect(last_response.status).to eq(302)
+        expect(last_response.headers["Location"]).to match(%r{/auth/failure\?.*timeout})
+      end
+    end
+
+    context "when userinfo times out directly" do
+      before do
+        stub_request(:get, OmniauthAuthifyTest::USERINFO_URL)
+          .to_raise(OAuth2::TimeoutError.new("execution expired"))
+        start_request_phase
+      end
+
+      it "fails with timeout" do
+        complete_callback
+
+        expect(last_response.status).to eq(302)
+        expect(last_response.headers["Location"]).to match(%r{/auth/failure\?.*timeout})
+      end
+    end
+
+    context "when userinfo raises SocketError directly" do
+      before do
+        # Stub the access token request so the raw SocketError reaches
+        # callback_phase instead of being wrapped into a Faraday timeout.
+        # rubocop:disable-next RSpec/AnyInstance -- exercise raw SocketError rescue branch
+        allow_any_instance_of(OAuth2::AccessToken).to receive(:get).and_raise(SocketError)
+        start_request_phase
+      end
+
+      it "fails with failed_to_connect" do
         complete_callback
 
         expect(last_response.status).to eq(302)
         expect(last_response.headers["Location"])
-          .to match(%r{/auth/failure\?.*(timeout|failed_to_connect)})
+          .to match(%r{/auth/failure\?.*failed_to_connect})
       end
     end
   end
