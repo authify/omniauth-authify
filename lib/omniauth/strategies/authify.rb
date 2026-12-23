@@ -356,17 +356,21 @@ module OmniAuth
       # when it is supplementary to a verified ID token.
       def optional_userinfo(expected_sub)
         fetch_userinfo(expected_sub: expected_sub)
-      rescue ::OmniAuth::Authify::TokenValidationError
+      rescue ::OmniAuth::Authify::TokenValidationError, *USERINFO_ERRORS
         nil
       end
 
       # Requests and validates the organization-scoped userinfo response.
+      # Network/timeout errors are left to callback_phase's existing
+      # timeout/failed_to_connect classification; malformed or
+      # HTTP-failed responses become TokenValidationError.
       def fetch_userinfo(expected_sub: nil)
         response = access_token.get(userinfo_url, headers: { "accept" => "application/json" })
         data = parse_userinfo_response(response)
         validate_userinfo_subject!(data, expected_sub)
         data
-      rescue ::OmniAuth::Authify::TokenValidationError
+      rescue ::OmniAuth::Authify::TokenValidationError, ::OAuth2::ConnectionError,
+             ::OAuth2::TimeoutError, Timeout::Error, SocketError, Errno::ETIMEDOUT
         raise
       rescue *USERINFO_ERRORS => e
         raise ::OmniAuth::Authify::TokenValidationError,

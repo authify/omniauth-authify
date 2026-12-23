@@ -2,7 +2,7 @@
 
 Live end-to-end tests for the omniauth-authify strategy against a **real
 Authify server**. CI runs these automatically in the `Smoke` workflow, which
-starts `ghcr.io/authify/authify:v0.30.2` with a MySQL service, bootstraps a
+starts `ghcr.io/authify/authify:0.30.2` with a MySQL service, bootstraps a
 full tenancy (global admin, organization, user, OAuth application), and
 exercises the flows below. The same steps can be run locally:
 
@@ -48,7 +48,7 @@ docker run -d --name authify --network authify-ci -p 4001:4001 \
   -e DATABASE_URL="ecto://authify:ci_db_pw@authify-mysql:3306/authify_prod" \
   -e SECRET_KEY_BASE="$(ruby -rsecurerandom -e 'print SecureRandom.hex(64)')" \
   -e PHX_HOST=localhost -e PORT=4001 -e URL_SCHEME=https -e URL_PORT=4000 \
-  ghcr.io/authify/authify:v0.30.2 sh -c "
+  ghcr.io/authify/authify:0.30.2 sh -c "
     /app/bin/authify eval 'Authify.Release.migrate' && /app/bin/server"
 
 # 3. Local TLS terminator on https://localhost:4000 -> http://localhost:4001

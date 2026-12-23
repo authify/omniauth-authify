@@ -461,6 +461,21 @@ RSpec.describe OmniAuth::Strategies::Authify do
         expect_invalid_credentials_failure
       end
     end
+
+    context "when userinfo raises a network error" do
+      before do
+        stub_request(:get, OmniauthAuthifyTest::USERINFO_URL).to_raise(SocketError)
+        start_request_phase
+      end
+
+      it "preserves timeout/failed_to_connect classification" do
+        complete_callback
+
+        expect(last_response.status).to eq(302)
+        expect(last_response.headers["Location"])
+          .to match(%r{/auth/failure\?.*(timeout|failed_to_connect)})
+      end
+    end
   end
 
   describe "when ID token verification is enabled and the ID token is missing" do

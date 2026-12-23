@@ -36,7 +36,7 @@ jobs:
           ruby-version: .ruby-version
           bundler-cache: true
 
-      - name: Start Authify (ghcr.io/authify/authify:v0.30.2)
+      - name: Start Authify (ghcr.io/authify/authify:0.30.2)
         run: |
           KEY=$(ruby -rsecurerandom -e 'print SecureRandom.hex(64)')
           docker run -d --name authify --network host \
@@ -45,7 +45,7 @@ jobs:
             -e RELEASE_COOKIE="ci" \
             -e PHX_HOST="localhost" -e PORT=4001 -e POOL_SIZE=5 \
             -e URL_SCHEME=https -e URL_PORT=4000 \
-            ghcr.io/authify/authify:v0.30.2 sh -c "
+            ghcr.io/authify/authify:0.30.2 sh -c "
               /app/bin/authify eval 'Authify.Release.migrate' && /app/bin/server"
 
           # The production image marks its session cookie Secure. Terminate TLS
