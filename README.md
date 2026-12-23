@@ -146,9 +146,9 @@ the request phase with `invalid_request` rather than being silently
 ignored. Authify v0.30.x currently ignores `max_age` and sets `auth_time` to
 the token issuance time, so requesting `max_age` does not force the user to
 re-authenticate. The strategy still enforces the `auth_time` claim whenever
-`max_age` is requested: an ID token missing a numeric `auth_time`, or whose
-`auth_time` is older than `max_age` (plus the configured leeway), is
-rejected.
+`max_age` is requested: an ID token with a missing or non-integer
+`auth_time`, or one whose `auth_time` is older than `max_age` (plus the
+configured leeway), is rejected.
 
 ### Sinatra (or other Rack apps)
 
