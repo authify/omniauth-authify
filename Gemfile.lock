@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    omniauth-authify (0.1.1)
+    omniauth-authify (0.1.2)
       base64 (~> 0.2)
       jwt (>= 3.3.1, < 4)
       oauth2 (>= 2.1.0, < 3)
