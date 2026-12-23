@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json"
+require "openssl"
 require "securerandom"
 require "omniauth-oauth2"
 require "omniauth/authify/errors"
@@ -30,6 +32,26 @@ module OmniAuth
     class Authify < OmniAuth::Strategies::OAuth2
       # Scopes requested when the user does not configure any
       DEFAULT_SCOPE = "openid profile email"
+
+      # Pattern for a valid OpenID Connect +max_age+ request value
+      # (a non-negative integer number of seconds).
+      MAX_AGE_PATTERN = /\A\d+\z/
+
+      # Error message used when the request carries a malformed +max_age+.
+      INVALID_MAX_AGE_MESSAGE = "max_age must be a non-negative integer"
+
+      # Errors raised while fetching or parsing userinfo that should degrade
+      # gracefully when ID-token verification is enabled.
+      USERINFO_ERRORS = [
+        ::OAuth2::Error,
+        ::OAuth2::ConnectionError,
+        ::OAuth2::TimeoutError,
+        Timeout::Error,
+        SocketError,
+        SystemCallError,
+        OpenSSL::SSL::SSLError,
+        JSON::ParserError
+      ].freeze
 
       option :name, "authify"
 
@@ -77,12 +99,14 @@ module OmniAuth
         {
           name: raw_info["name"],
           email: raw_info["email"],
+          email_verified: raw_info["email_verified"],
           image: raw_info["picture"],
           nickname: raw_info["preferred_username"],
           first_name: raw_info["given_name"],
           last_name: raw_info["family_name"],
           location: raw_info["zoneinfo"],
           phone: raw_info["phone_number"],
+          groups: raw_info["groups"],
           urls: raw_info["website"] ? { website: raw_info["website"] } : {}
         }
       end
@@ -97,36 +121,44 @@ module OmniAuth
         creds["id_token"] = id_token if id_token
 
         # Full ID token verification: signature (via JWKS), issuer, audience,
-        # times, and the per-login nonce. Raises TokenValidationError on
-        # failure, surfacing as an OmniAuth failure via callback_phase.
-        if options.verify_id_token
-          if id_token.nil?
-            raise ::OmniAuth::Authify::TokenValidationError,
-                  "ID token is required but missing"
-          end
-
-          @verified_claims = jwt_validator.verify(id_token, stored_authorize_params)
-        end
+        # times, auth_time (when max_age applies), and the per-login nonce.
+        # Raises TokenValidationError on failure, surfacing as an OmniAuth
+        # failure via callback_phase.
+        verified_claims if options.verify_id_token
 
         creds
       end
 
       extra do
         extras = { raw_info: raw_info }
-        extras[:id_info] = @verified_claims if @verified_claims
+        extras[:id_info] = verified_claims if options.verify_id_token
         extras
       end
 
       # Builds authorize parameters; generates and stores a nonce for this
       # login so the returned ID token can be bound to the request.
       #
-      # An OIDC +prompt+ parameter on the request phase (e.g. "consent",
-      # "login", "none") is forwarded to Authify.
+      # The request +prompt+ parameter is forwarded to Authify as-is. Authify
+      # currently implements only +consent+ (force the consent screen) and
+      # +none+ (auto-approve if a grant exists, otherwise return
+      # +consent_required+); unauthenticated +prompt=none+ requests still
+      # redirect to the login page, and +prompt=login+ is ignored.
+      #
+      # A non-negative integer +max_age+ request parameter is forwarded to
+      # Authify and stored for +auth_time+ validation. Malformed values fail
+      # the request phase with +invalid_request+. Note that Authify v0.30.x
+      # ignores +max_age+ and sets +auth_time+ at token issuance, so it does
+      # not force re-authentication; see the README for details.
       def authorize_params
         params = super
         params[:nonce] = SecureRandom.hex(16)
         params[:leeway] = options.leeway if options.leeway
         params[:prompt] = request.params["prompt"] if request.params.key?("prompt")
+
+        max_age = requested_max_age
+        raise CallbackError.new(:invalid_request, INVALID_MAX_AGE_MESSAGE) if max_age == :invalid
+
+        params[:max_age] = max_age if max_age
 
         store_authorize_params(params)
 
@@ -136,13 +168,16 @@ module OmniAuth
       # Initiates the authorization redirect after validating configuration.
       #
       # @return [Array] a Rack redirect response to Authify's authorize
-      #   endpoint, or an OmniAuth failure when misconfigured
+      #   endpoint, or an OmniAuth failure when misconfigured or when the
+      #   request carries a malformed +max_age+
       def request_phase
         if missing_configuration?
           fail!(:missing_configuration, CallbackError.new(
                                           :missing_configuration,
                                           "The :site and :organization options are required"
                                         ))
+        elsif requested_max_age == :invalid
+          fail!(:invalid_request, CallbackError.new(:invalid_request, INVALID_MAX_AGE_MESSAGE))
         else
           super
         end
@@ -209,18 +244,35 @@ module OmniAuth
         fail!(:csrf_detected, CallbackError.new(:csrf_detected, "CSRF detected"))
       end
 
-      # Persists per-login parameters (nonce, leeway) in the session so they
-      # can be checked against the ID token at the callback.
+      # Persists per-login parameters (nonce, leeway, max_age) in the session
+      # so they can be checked against the ID token at the callback.
       def store_authorize_params(params)
         stored = { nonce: params[:nonce] }
         stored[:leeway] = params[:leeway] if params[:leeway]
-        stored[:max_age] = params[:max_age] if params[:max_age]
+        stored[:max_age] = params[:max_age] unless params[:max_age].nil?
         session["omniauth.authify.authorize_params"] = stored
       end
 
       def stored_authorize_params
         @stored_authorize_params ||=
           (session.delete("omniauth.authify.authorize_params") || {}).transform_keys(&:to_sym)
+      end
+
+      # Parses the optional request +max_age+ parameter. Returns +nil+ when
+      # absent, an +Integer+ when valid, or +:invalid+ for malformed values.
+      def requested_max_age
+        return @requested_max_age if defined?(@requested_max_age)
+
+        @requested_max_age = parse_max_age
+      end
+
+      def parse_max_age
+        return unless request.params.key?("max_age")
+
+        raw = request.params["max_age"]
+        return :invalid unless raw.is_a?(String) && raw.match?(MAX_AGE_PATTERN)
+
+        raw.to_i
       end
 
       def missing_configuration?
@@ -231,6 +283,18 @@ module OmniAuth
         return @id_token if defined?(@id_token)
 
         @id_token = normalized_id_token
+      end
+
+      # Verifies the ID token once and memoizes its claims. Raises
+      # TokenValidationError when the token is missing or fails verification.
+      def verified_claims
+        @verified_claims ||= begin
+          if id_token.nil?
+            raise ::OmniAuth::Authify::TokenValidationError, "ID token is required but missing"
+          end
+
+          jwt_validator.verify(id_token, stored_authorize_params)
+        end
       end
 
       def jwt_validator
@@ -263,18 +327,82 @@ module OmniAuth
         value.to_s.empty? ? nil : value
       end
 
-      # Identity claims for the auth hash. Prefers (signature-verified) ID
-      # token claims and falls back to the userinfo endpoint.
+      # Identity claims for the auth hash.
+      #
+      # When ID-token verification is enabled, the verified ID token claims
+      # are authoritative and userinfo claims are merged underneath them so
+      # that profile fields Authify only emits from /oauth/userinfo (such as
+      # given_name, family_name, picture, locale, zoneinfo, website,
+      # phone_number, and groups) are available. Userinfo failures, malformed
+      # responses, or a missing/mismatched +sub+ are ignored and the verified
+      # ID token claims are used alone.
+      #
+      # When ID-token verification is disabled, userinfo is the sole source
+      # and must be a JSON object with a non-empty string +sub+; failures
+      # raise TokenValidationError and fail the login.
       def raw_info
         return @raw_info if @raw_info
 
-        @raw_info = if options.verify_id_token && id_token
-                      jwt_validator.decode(id_token).first
-                    else
-                      access_token.get(userinfo_url, headers: {
-                                         "accept" => "application/json"
-                                       }).parsed || {}
-                    end
+        @raw_info =
+          if options.verify_id_token
+            claims = verified_claims
+            userinfo = optional_userinfo(claims["sub"])
+            userinfo ? userinfo.merge(claims) : claims.dup
+          else
+            fetch_userinfo
+          end
+      end
+
+      # Fetches userinfo, returning +nil+ instead of raising on any failure
+      # when it is supplementary to a verified ID token.
+      def optional_userinfo(expected_sub)
+        fetch_userinfo(expected_sub: expected_sub)
+      rescue ::OmniAuth::Authify::TokenValidationError
+        nil
+      end
+
+      # Requests and validates the organization-scoped userinfo response.
+      def fetch_userinfo(expected_sub: nil)
+        response = access_token.get(userinfo_url, headers: { "accept" => "application/json" })
+        data = parse_userinfo_response(response)
+        validate_userinfo_subject!(data, expected_sub)
+        data
+      rescue ::OmniAuth::Authify::TokenValidationError
+        raise
+      rescue *USERINFO_ERRORS => e
+        raise ::OmniAuth::Authify::TokenValidationError,
+              "Could not fetch userinfo: #{e.message}"
+      end
+
+      def parse_userinfo_response(response)
+        status = response.status.to_i
+        unless status.between?(200, 299)
+          raise ::OmniAuth::Authify::TokenValidationError,
+                "UserInfo request failed with HTTP #{status}"
+        end
+
+        data = JSON.parse(response.body.to_s)
+        unless data.is_a?(Hash)
+          raise ::OmniAuth::Authify::TokenValidationError,
+                "UserInfo response must be a JSON object"
+        end
+
+        data
+      rescue JSON::ParserError => e
+        raise ::OmniAuth::Authify::TokenValidationError,
+              "Could not parse UserInfo response: #{e.message}"
+      end
+
+      def validate_userinfo_subject!(data, expected_sub)
+        subject = data["sub"]
+        unless subject.is_a?(String) && !subject.empty?
+          raise ::OmniAuth::Authify::TokenValidationError,
+                "UserInfo response is missing a valid sub claim"
+        end
+        return if expected_sub.nil? || subject == expected_sub
+
+        raise ::OmniAuth::Authify::TokenValidationError,
+              "UserInfo response subject (sub) does not match the ID token"
       end
 
       def userinfo_url

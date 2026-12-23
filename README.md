@@ -7,8 +7,9 @@ OAuth 2.0.
 
 The strategy implements the OpenID Connect authorization code flow with
 PKCE (S256), verifies the returned ID token's signature against the
-organization's published JWKS, and validates the standard ID token claims
-including the per-login nonce.
+organization's published JWKS, validates the standard ID token claims
+including the per-login nonce, and enriches the auth hash with claims from
+the organization-scoped userinfo endpoint.
 
 ## Installation
 
@@ -28,6 +29,14 @@ Because Authify is multi-tenant, both the server base URL (`:site`) and the
 `:organization` slug are required. Register an OAuth2 application for your
 client in the Authify dashboard (or via the Management API), then configure
 the provider with its `client_id` and `client_secret`.
+
+The `:site` value must exactly match the public scheme, host, and port that
+Authify advertises (its `PHX_HOST`, `URL_SCHEME`, and `URL_PORT` settings).
+Authify derives the OIDC issuer (`#{site}/#{organization}`) and the ID
+token's `iss` claim from that advertised URL, so a mismatch (for example,
+using `https://authify.example.com` when Authify advertises a different
+port, or `http://localhost:4000` when Authify advertises HTTPS on port 443)
+causes issuer validation to fail.
 
 Setting the strategy up in a Rails app involves four steps:
 
@@ -123,9 +132,21 @@ Start the flow by POSTing to `/auth/authify` (POST is required by OmniAuth
 <%= button_to "Sign in with Authify", authify_login_path, method: :post %>
 ```
 
-If a `prompt` parameter is included in that request (e.g.
-`/auth/authify?prompt=none` for silent authentication), the strategy
-forwards it to Authify.
+If a `prompt` parameter is included in that request, the strategy forwards
+it to Authify as-is. Authify currently supports only `prompt=consent`
+(always show the consent screen) and `prompt=none` (auto-approve only when a
+grant already exists; otherwise return `consent_required`). Note that
+Authify's `prompt=none` still redirects unauthenticated users to the login
+page rather than returning `login_required`, and `prompt=login` is ignored.
+
+A `max_age` request parameter (a non-negative integer number of seconds) is
+also forwarded to Authify and stored for ID-token `auth_time` validation.
+Malformed `max_age` values (for example `max_age=abc` or `max_age=-1`) fail
+the request phase with `invalid_request` rather than being silently
+ignored. Authify v0.30.x currently ignores `max_age` and sets `auth_time` to
+the token issuance time, so requesting `max_age` does not force the user to
+re-authenticate; the strategy only enforces the `auth_time` bound whenever
+Authify emits an `auth_time` older than `max_age` allows.
 
 ### Sinatra (or other Rack apps)
 
@@ -149,9 +170,33 @@ carries the same auth hash as above.
 | `organization` | — | **Required.** Organization slug within Authify |
 | `scope` | `openid profile email` | Requested scopes. `openid` is required for ID token issuance |
 | `pkce` | `true` | Use the authorization code flow with PKCE (S256) |
-| `verify_id_token` | `true` | Verify the ID token signature (via the org JWKS) and claims |
+| `verify_id_token` | `true` | Verify the ID token signature (via the org JWKS) and claims, and merge supplementary userinfo claims; set to `false` to use userinfo only (not recommended) |
 | `leeway` | `60` | Clock skew allowance (seconds) when validating time claims |
 | `client_options` | `{}` | Passed through to the underlying `OAuth2::Client` |
+
+## Userinfo claims
+
+When `verify_id_token` is enabled (the default), Authify's ID tokens carry
+the core claims (`iss`, `sub`, `aud`, `exp`, `iat`, `auth_time`, `nonce`)
+plus `name`/`preferred_username` and `email`/`email_verified` (according to
+the granted scopes). Profile details such as `given_name`, `family_name`,
+`picture`, `locale`, `zoneinfo`, `website`, `phone_number`, and `groups`
+are served by the organization-scoped `/oauth/userinfo` endpoint.
+
+The strategy therefore calls userinfo with the access token and merges its
+claims into `extra.raw_info` and `info`:
+
+- Verified ID token claims are authoritative and win on any conflicting
+  claim. `extra.id_info` contains only the verified ID token claims.
+- The userinfo response must be a JSON object with a non-empty string `sub`
+  matching the ID token's `sub`. A mismatch, missing subject, malformed
+  JSON/non-object response, HTTP error, or network failure is discarded and
+  the verified ID token claims are used alone, so login still succeeds
+  without unverified claims.
+- With `verify_id_token: false`, userinfo is the only identity source and
+  must be a valid JSON object with a non-empty string `sub`; malformed,
+  non-object, or subject-less responses fail the callback with
+  `invalid_credentials`.
 
 ## Auth Hash
 
@@ -164,12 +209,14 @@ The strategy exposes the standard OmniAuth auth hash:
   info: {
     name: "Jane User",
     email: "jane@example.com",
+    email_verified: true,
     image: "https://…/avatar.png",
-    nickname: "jane@example.com",
+    nickname: "jane",          # preferred_username (username in Authify v0.27+)
     first_name: "Jane",
     last_name: "User",
     location: "America/Chicago",
     phone: "+15551234567",
+    groups: ["admins"],
     urls: { website: "https://example.com/jane" }
   },
   credentials: {
@@ -180,11 +227,17 @@ The strategy exposes the standard OmniAuth auth hash:
     id_token: "eyJhbGciOiJSUzI1NiIs…"
   },
   extra: {
-    raw_info: { … },   # verified ID token claims (or userinfo response)
-    id_info: { … }     # verified ID token claims, when verification is enabled
+    raw_info: { … },   # verified ID token claims merged over userinfo claims
+    id_info: { … }     # verified ID token claims only, when verification is enabled
   }
 }
 ```
+
+With `verify_id_token: false`, `extra.raw_info` contains the validated
+userinfo response and `extra.id_info` is omitted. `email_verified` and other
+scope-dependent claims are available in both `info` and `extra.raw_info`
+when Authify emits them (for example with the `email`, `profile`, `phone`,
+or `groups` scopes).
 
 ## Authify application setup
 

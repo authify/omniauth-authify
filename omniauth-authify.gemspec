@@ -34,9 +34,12 @@ Gem::Specification.new do |spec|
   spec.require_paths = ["lib"]
 
   spec.add_dependency "base64", "~> 0.2"
-  spec.add_dependency "jwt", ">= 2.8", "< 4"
-  spec.add_dependency "omniauth", "~> 2.1"
-  spec.add_dependency "omniauth-oauth2", ">= 1.8", "< 3"
+  spec.add_dependency "jwt", ">= 3.3.1", "< 4"
+  spec.add_dependency "omniauth", ">= 2.4.3", "< 3"
+  # Already required transitively by omniauth-oauth2; constraining it directly
+  # keeps the patched oauth2 2.1.0+ (GHSA-h4fh-g8xf-8255) in the resolution.
+  spec.add_dependency "oauth2", ">= 2.1.0", "< 3"
+  spec.add_dependency "omniauth-oauth2", ">= 1.9", "< 3"
 
   spec.add_development_dependency "rack-test",           "~> 2.1"
   spec.add_development_dependency "rake",                "~> 13.0"

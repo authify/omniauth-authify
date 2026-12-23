@@ -9,7 +9,8 @@
 #   4. Creates the OAuth2 application and echoes its credentials
 #
 # Env:
-#   AUTHIFY_URL   - base URL of the running Authify (default http://localhost:4000)
+#   AUTHIFY_URL   - base URL of the running Authify (default https://localhost:4000;
+#                   curl trusts the smoke TLS certificate via CURL_CA_BUNDLE)
 #   ORG_SLUG      - organization slug to create (default ci-org)
 #   Mysql access is only needed for invitation tokens; accepted via:
 #   DB_CONTAINER  - the MySQL *container* name (token extraction; required
@@ -22,7 +23,7 @@
 #   CLIENT_ID=, CLIENT_SECRET=
 set -eu
 
-AUTHIFY_URL="${AUTHIFY_URL:-http://localhost:4000}"
+AUTHIFY_URL="${AUTHIFY_URL:-https://localhost:4000}"
 ORG_SLUG="${ORG_SLUG:-ci-org}"
 DB_NAME="${DB_NAME:-authify_prod}"
 ORG_NAME="${ORG_NAME:-CI Org}"
@@ -36,6 +37,7 @@ USER_EMAIL="ci-user@${ORG_SLUG}.test"
 USER_PASSWORD="${USER_PASSWORD:-CI-User7-Pw!}"
 
 D="$(mktemp -d)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JAR="$D/cookies.txt"
 
 get_loc() { grep -i "^location" "$1" 2>/dev/null | sed 's/^[Ll]ocation: //; s/\r//' | head -1; }
@@ -164,16 +166,22 @@ CLIENT_ID="$(grep -oE '[a-z0-9]{26}======|\b[a-z0-9]{26}\b' "$D/app_show.html" |
 echo "> 7. relaxing rate limits (the suite drives several auth flows/min)"
 curl -s -b "$JAR" -c "$JAR" "$AUTHIFY_URL/$ORG_SLUG/settings/configuration" -o "$D/cfg.html"
 CS="$(csrf_from "$D/cfg.html")"
+# Authify defaults omitted boolean settings to false and redirects (302) even
+# when a setting update fails, so submit the complete form and assert success.
+ruby "$SCRIPT_DIR/smoke_helper.rb" config_settings "$D/cfg.html" "$D/cfg_body.txt" "$CS" \
+  "settings[quota_auth_rate_limit]=1000" \
+  "settings[quota_oauth_rate_limit]=1000" \
+  "settings[quota_api_rate_limit]=1000" \
+  "settings[allow_invitations]=true" \
+  "settings[allow_oauth]=true"
 curl -s -b "$JAR" -c "$JAR" -X POST "$AUTHIFY_URL/$ORG_SLUG/settings/configuration" \
-  --data-urlencode "_method=patch" \
-  --data-urlencode "_csrf_token=$CS" \
-  --data-urlencode "settings[quota_auth_rate_limit]=1000" \
-  --data-urlencode "settings[quota_oauth_rate_limit]=1000" \
-  --data-urlencode "settings[quota_api_rate_limit]=1000" \
-  --data-urlencode "settings[allow_invitations]=true" \
-  --data-urlencode "settings[allow_oauth]=true" \
-  -D "$D/8.txt" -o /dev/null
-grep -q "302" <(head -1 "$D/8.txt") || { echo "FAIL: rate limit configuration failed"; exit 1; }
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-binary "@$D/cfg_body.txt" -D "$D/8.txt" -o /dev/null
+grep -q "302" <(head -1 "$D/8.txt") || { echo "FAIL: configuration POST did not redirect"; exit 1; }
+curl -s -b "$JAR" -c "$JAR" "$AUTHIFY_URL/$ORG_SLUG/settings/configuration" -o "$D/cfg_after.html"
+grep -q "Configuration updated successfully" "$D/cfg_after.html" || {
+  echo "FAIL: configuration update was not successful"; exit 1;
+}
 
 echo "> bootstrap complete"
 cat <<EOS

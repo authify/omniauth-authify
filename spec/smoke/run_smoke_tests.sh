@@ -10,11 +10,13 @@
 #   SMOKE_USER_EMAIL     - a user in the org with no existing grant
 #   SMOKE_USER_PASSWORD  - that user's password
 # Optional:
+#   SMOKE_SITE           - Authify base URL (default https://localhost:4000)
 #   SMOKE_PORT           - local port for the test app (default 9292)
 #
 # Verifies the happy path (authorize -> PKCE -> login -> consent -> callback
-# -> token exchange -> JWKS-fetched signature verification -> auth hash),
-# the consent-denial failure path, and the replayed-code failure path.
+# -> token exchange -> JWKS-fetched signature verification -> merged
+# ID-token/userinfo auth hash), the consent-denial failure path, the
+# replayed-code failure path, and malformed max_age rejection.
 set -eu
 
 : "${SMOKE_ORG:?SMOKE_ORG required}"
@@ -23,7 +25,7 @@ set -eu
 : "${SMOKE_USER_EMAIL:?SMOKE_USER_EMAIL required}"
 : "${SMOKE_USER_PASSWORD:?SMOKE_USER_PASSWORD required}"
 
-SITE="${SMOKE_SITE:-http://localhost:4000}"
+SITE="${SMOKE_SITE:-https://localhost:4000}"
 SMOKE_PORT="${SMOKE_PORT:-9292}"
 CALLBACK="http://127.0.0.1:${SMOKE_PORT}/auth/authify/callback"
 D="$(mktemp -d)"
@@ -51,13 +53,15 @@ location_of() {
   grep -i "^location" "$1" 2>/dev/null | sed 's/^[Ll]ocation: //; s/\r//' | head -1
 }
 
-begin_flow() { # returns the authorize URL via $AUTH_URL
+begin_flow() { # $1 = max_age (default 300); returns authorize/failure URL via $AUTH_URL
+  local max_age="${1:-300}"
   rm -f "$JAR"
   local token
   token="$(curl -s -c "$JAR" "http://127.0.0.1:$SMOKE_PORT/" | grep -o 'name="authenticity_token" value="[^"]*"' | sed 's/.*value="//; s/"$//')"
   curl -s -b "$JAR" -c "$JAR" -X POST "http://127.0.0.1:$SMOKE_PORT/auth/authify" \
     --data-urlencode "authenticity_token=$token" \
     --data-urlencode "prompt=consent" \
+    --data-urlencode "max_age=$max_age" \
     -D "$D/f1.txt" -o /dev/null
   AUTH_URL="$(location_of "$D/f1.txt")"
 }
@@ -93,7 +97,7 @@ deny_consent() {
 }
 
 echo "> TEST 1: happy path"
-begin_flow
+begin_flow 300
 login_as_user
 approve_consent
 CODE_URL="$(location_of "$D/5.txt")"
@@ -102,8 +106,26 @@ curl -s -b "$JAR" -c "$JAR" "$CODE_URL" -o "$D/auth.json"
 ruby -rjson -e '
   d = JSON.parse(File.read(ARGV[0]))
   abort "FAIL: expected omniauth.auth, got: #{d.keys}" unless d["provider"] == "authify"
+  abort "FAIL: uid missing" if d["uid"].to_s.empty?
   abort "FAIL: no nonce in id_info" unless d.dig("extra_id_info", "nonce")
-  puts "PASS: uid=#{d["uid"]} email=#{d["info"]["email"]} iss=#{d.dig("extra_id_info", "iss")}"
+  abort "FAIL: auth_time missing from id_info" unless d.dig("extra_id_info", "auth_time")
+  info = d["info"] || {}
+  raw = d["extra_raw_info"] || {}
+  {
+    "email" => ENV.fetch("SMOKE_USER_EMAIL"),
+    "name" => "CI User",
+    "nickname" => "ci-user",
+    "first_name" => "CI",
+    "last_name" => "User"
+  }.each do |field, expected|
+    abort "FAIL: info[#{field}]=#{info[field].inspect}, expected #{expected.inspect}" unless info[field] == expected
+  end
+  abort "FAIL: raw_info sub mismatch" unless raw["sub"] == d["uid"]
+  abort "FAIL: userinfo given_name missing" unless raw["given_name"] == "CI"
+  abort "FAIL: userinfo family_name missing" unless raw["family_name"] == "User"
+  abort "FAIL: userinfo preferred_username missing" unless raw["preferred_username"] == "ci-user"
+  abort "FAIL: id_info leaked userinfo-only given_name" if d.dig("extra_id_info", "given_name")
+  puts "PASS: uid=#{d["uid"]} email=#{info["email"]} name=#{info["name"]} iss=#{d.dig("extra_id_info", "iss")}"
 ' "$D/auth.json"
 
 echo "> TEST 2: consent denial"
@@ -132,6 +154,13 @@ curl -s -D "$D/6.txt" -b "$JAR" -c "$JAR" "$CODE_URL" -o /dev/null
 REPLAY_LOC="$(location_of "$D/6.txt")"
 [[ "$REPLAY_LOC" == *"/auth/failure"* ]] || { echo "FAIL: replay did not fail cleanly: $REPLAY_LOC"; exit 1; }
 echo "PASS: replay failed cleanly ($REPLAY_LOC)" | sed 's/\(.\{100\}\).*/\1.../'
+
+echo "> TEST 4: malformed max_age rejected before redirecting to Authify"
+begin_flow "not-a-number"
+[[ "$AUTH_URL" == *"/auth/failure"* && "$AUTH_URL" == *"invalid_request"* ]] || {
+  echo "FAIL: malformed max_age was not rejected: $AUTH_URL"; exit 1;
+}
+echo "PASS: malformed max_age rejected ($AUTH_URL)" | sed 's/\(.\{100\}\).*/\1.../'
 
 # TEST 2 follow-up: verify the failure endpoint body via the smoke app.
 # (TEST 2's callback response was followed to /auth/failure above through the

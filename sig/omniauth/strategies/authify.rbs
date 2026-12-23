@@ -14,6 +14,15 @@ module OmniAuth
       # Scopes requested when the user does not configure any
       DEFAULT_SCOPE: String
 
+      # Pattern for a valid OpenID Connect +max_age+ request value
+      MAX_AGE_PATTERN: Regexp
+
+      # Error message used when the request carries a malformed +max_age+
+      INVALID_MAX_AGE_MESSAGE: String
+
+      # Errors raised while fetching or parsing userinfo
+      USERINFO_ERRORS: Array[Class]
+
       # Returns the strategy name used in URLs (+/auth/authify+).
       # Actually provided by the +option :name+ mechanism at runtime.
       #
@@ -26,11 +35,14 @@ module OmniAuth
       # +raw_info["sub"]+; not a normal method override.
 
       # Authorize-phase parameters: OAuth2 defaults plus scope/state handling,
-      # a freshly generated +nonce+, the configured +leeway+, and a
-      # request-provided +prompt+ forwarded to Authify when present.
+      # a freshly generated +nonce+, the configured +leeway+, a
+      # request-provided +prompt+ forwarded to Authify when present, and a
+      # validated non-negative integer +max_age+ forwarded and stored for
+      # +auth_time+ validation. Raises CallbackError for malformed +max_age+.
       def authorize_params: () -> Hash[Symbol, untyped]
 
       # Initiates the authorization redirect after validating configuration
+      # and the optional +max_age+ parameter
       def request_phase: () -> rack_response
 
       # Completes the callback: validates the OAuth2 state, exchanges the
@@ -46,11 +58,22 @@ module OmniAuth
       # Session-stored authorize parameters, symbolized; consumed once
       def stored_authorize_params: () -> Hash[Symbol, untyped]
 
+      # Parsed request +max_age+: nil when absent, Integer when valid, or
+      # :invalid when malformed
+      def requested_max_age: () -> (Integer | :invalid | nil)
+
+      # Parses the optional request +max_age+ parameter
+      def parse_max_age: () -> (Integer | :invalid | nil)
+
       # True when either +:site+ or +:organization+ is blank
       def missing_configuration?: () -> bool
 
       # The ID token from the token endpoint response, or nil
       def id_token: () -> String?
+
+      # Verifies and memoizes the ID token claims; raises TokenValidationError
+      # when the token is missing or invalid
+      def verified_claims: () -> Hash[String, untyped]
 
       # A validator bound to this organization's issuer and JWKS
       def jwt_validator: () -> ::OmniAuth::Authify::JwtValidator
@@ -67,9 +90,24 @@ module OmniAuth
       # Normalized (nil when blank) ID token value from the access token
       def normalized_id_token: () -> String?
 
-      # Verified ID token claims (signature-verified), or the userinfo
-      # response when verification is disabled
+      # Verified ID token claims merged over userinfo claims when verification
+      # is enabled (falling back to the ID token claims alone if userinfo is
+      # unusable), or the validated userinfo response when verification is
+      # disabled
       def raw_info: () -> Hash[String, untyped]
+
+      # Fetches userinfo, returning nil on any failure (for supplementary use)
+      def optional_userinfo: (String expected_sub) -> Hash[String, untyped]?
+
+      # Requests and validates userinfo against an optional expected subject
+      def fetch_userinfo: (?expected_sub: String?) -> Hash[String, untyped]
+
+      # Parses a userinfo HTTP response and enforces a JSON object
+      def parse_userinfo_response: (untyped response) -> Hash[String, untyped]
+
+      # Validates that userinfo carries a non-empty string subject matching
+      # the expected subject when provided
+      def validate_userinfo_subject!: (Hash[String, untyped] data, String? expected_sub) -> void
 
       # Organization-scoped userinfo endpoint URL
       def userinfo_url: () -> String
