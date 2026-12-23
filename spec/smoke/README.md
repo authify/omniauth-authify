@@ -61,7 +61,13 @@ until [ -s "$CURL_CA_BUNDLE" ]; do sleep 0.2; done
 # 4. Bootstrap + test
 export DB_CONTAINER=authify-mysql DB_USER=root DB_PASS=ci_root_pw
 export SMOKE_SITE=https://localhost:4000
-eval "$(bash spec/smoke/bootstrap_authify.sh | grep -E '^(ORG_SLUG|CLIENT_ID|CLIENT_SECRET|USER_EMAIL|USER_PASSWORD)=')"
+eval "$(bash spec/smoke/bootstrap_authify.sh | sed \
+  -e 's/^ORG_SLUG=/SMOKE_ORG=/' \
+  -e 's/^CLIENT_ID=/SMOKE_CLIENT_ID=/' \
+  -e 's/^CLIENT_SECRET=/SMOKE_CLIENT_SECRET=/' \
+  -e 's/^USER_EMAIL=/SMOKE_USER_EMAIL=/' \
+  -e 's/^USER_PASSWORD=/SMOKE_USER_PASSWORD=/' \
+  | grep '^SMOKE_')"
 bash spec/smoke/run_smoke_tests.sh
 ```
 

@@ -44,8 +44,7 @@ module OmniAuth
       # gracefully when ID-token verification is enabled.
       USERINFO_ERRORS = [
         ::OAuth2::Error,
-        ::OAuth2::ConnectionError,
-        ::OAuth2::TimeoutError,
+        ::Faraday::Error,
         Timeout::Error,
         SocketError,
         SystemCallError,

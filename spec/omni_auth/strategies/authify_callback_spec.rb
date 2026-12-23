@@ -300,6 +300,12 @@ RSpec.describe OmniAuth::Strategies::Authify do
       it_behaves_like "falls back to verified ID token claims"
     end
 
+    context "when userinfo raises a TLS error" do
+      before { stub_request(:get, OmniauthAuthifyTest::USERINFO_URL).to_raise(Faraday::SSLError) }
+
+      it_behaves_like "falls back to verified ID token claims"
+    end
+
     context "when userinfo returns an HTTP error" do
       before do
         stub_request(:get, OmniauthAuthifyTest::USERINFO_URL).to_return(
@@ -437,6 +443,17 @@ RSpec.describe OmniAuth::Strategies::Authify do
           status: 401, body: JSON.generate(error: "invalid_token"),
           headers: { "Content-Type" => "application/json" }
         )
+        start_request_phase
+      end
+
+      it "fails with invalid_credentials" do
+        expect_invalid_credentials_failure
+      end
+    end
+
+    context "when userinfo raises a TLS error" do
+      before do
+        stub_request(:get, OmniauthAuthifyTest::USERINFO_URL).to_raise(Faraday::SSLError)
         start_request_phase
       end
 
