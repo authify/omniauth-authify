@@ -493,8 +493,9 @@ RSpec.describe OmniAuth::Strategies::Authify do
 
     context "when userinfo raises SocketError directly" do
       before do
-        # Stub the access token request so the raw SocketError reaches
-        # callback_phase instead of being wrapped into a Faraday timeout.
+        # Stub the userinfo GET so the raw SocketError reaches callback_phase;
+        # the WebMock path wraps it in Faraday::ConnectionFailed ->
+        # OAuth2::ConnectionError -> timeout before it gets here.
         # rubocop:disable-next RSpec/AnyInstance -- exercise raw SocketError rescue branch
         allow_any_instance_of(OAuth2::AccessToken).to receive(:get).and_raise(SocketError)
         start_request_phase
