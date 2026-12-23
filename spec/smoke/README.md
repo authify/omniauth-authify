@@ -56,7 +56,10 @@ export SMOKE_TLS_DIR="$(mktemp -d)"
 ruby spec/smoke/tls_proxy.rb >/tmp/authify-tls-proxy.log 2>&1 &
 export CURL_CA_BUNDLE="$SMOKE_TLS_DIR/cert.pem"
 export SSL_CERT_FILE="$CURL_CA_BUNDLE"
-until [ -s "$CURL_CA_BUNDLE" ]; do sleep 0.2; done
+for _ in $(seq 1 50); do [ -s "$CURL_CA_BUNDLE" ] && break; sleep 0.2; done
+[ -s "$CURL_CA_BUNDLE" ] || {
+  echo "TLS proxy failed to start; see /tmp/authify-tls-proxy.log" >&2; exit 1;
+}
 
 # 4. Bootstrap + test
 export DB_CONTAINER=authify-mysql DB_USER=root DB_PASS=ci_root_pw

@@ -145,8 +145,10 @@ Malformed `max_age` values (for example `max_age=abc` or `max_age=-1`) fail
 the request phase with `invalid_request` rather than being silently
 ignored. Authify v0.30.x currently ignores `max_age` and sets `auth_time` to
 the token issuance time, so requesting `max_age` does not force the user to
-re-authenticate; the strategy only enforces the `auth_time` bound whenever
-Authify emits an `auth_time` older than `max_age` allows.
+re-authenticate. The strategy still enforces the `auth_time` claim whenever
+`max_age` is requested: an ID token missing a numeric `auth_time`, or whose
+`auth_time` is older than `max_age` (plus the configured leeway), is
+rejected.
 
 ### Sinatra (or other Rack apps)
 
@@ -184,7 +186,10 @@ the granted scopes). Profile details such as `given_name`, `family_name`,
 are served by the organization-scoped `/oauth/userinfo` endpoint.
 
 The strategy therefore calls userinfo with the access token and merges its
-claims into `extra.raw_info` and `info`:
+claims into `extra.raw_info`; `info` is populated from that merged hash with
+the standard fields shown below, while all returned claims (including
+`locale` and custom scope-dependent claims) remain available in
+`extra.raw_info`:
 
 - Verified ID token claims are authoritative and win on any conflicting
   claim. `extra.id_info` contains only the verified ID token claims.
@@ -234,10 +239,10 @@ The strategy exposes the standard OmniAuth auth hash:
 ```
 
 With `verify_id_token: false`, `extra.raw_info` contains the validated
-userinfo response and `extra.id_info` is omitted. `email_verified` and other
-scope-dependent claims are available in both `info` and `extra.raw_info`
-when Authify emits them (for example with the `email`, `profile`, `phone`,
-or `groups` scopes).
+userinfo response and `extra.id_info` is omitted. `email_verified` and
+`groups` are exposed in `info` when Authify emits them (for example with the
+`email` or `groups` scopes); all other scope-dependent and custom claims
+remain available in `extra.raw_info`.
 
 ## Authify application setup
 
