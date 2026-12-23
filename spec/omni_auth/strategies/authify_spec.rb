@@ -88,6 +88,33 @@ RSpec.describe OmniAuth::Strategies::Authify do
       expect(query["prompt"]).to eq("consent")
     end
 
+    it "forwards a max_age parameter and stores it for auth_time validation" do
+      get "/auth/authify", max_age: "300"
+      stored = last_request.session["omniauth.authify.authorize_params"]
+      query = query_of(last_response.headers["Location"])
+
+      expect(query["max_age"]).to eq("300")
+      expect(stored[:max_age]).to eq(300)
+    end
+
+    it "accepts and forwards max_age=0" do
+      get "/auth/authify", max_age: "0"
+      stored = last_request.session["omniauth.authify.authorize_params"]
+      query = query_of(last_response.headers["Location"])
+
+      expect(query["max_age"]).to eq("0")
+      expect(stored[:max_age]).to eq(0)
+    end
+
+    ["abc", "-1", "1.5", "", " 60"].each do |invalid_max_age|
+      it "rejects malformed max_age #{invalid_max_age.inspect}" do
+        get "/auth/authify", max_age: invalid_max_age
+
+        expect(last_response.status).to eq(302)
+        expect(last_response.headers["Location"]).to match(%r{/auth/failure\?.*invalid_request})
+      end
+    end
+
     it "uses a S256 code_challenge" do
       challenge = query_of(last_response.headers["Location"])["code_challenge"]
 

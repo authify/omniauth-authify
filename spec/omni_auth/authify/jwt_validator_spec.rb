@@ -217,6 +217,16 @@ RSpec.describe OmniAuth::Authify::JwtValidator do
         )
       end
 
+      it "rejects a non-integer auth_time" do
+        [Time.now.to_i.to_s, Time.now.to_f].each do |auth_time|
+          token = make_id_token(claims: { auth_time: auth_time }, nonce: nonce)
+
+          expect { validator.verify(token, max_age_params) }.to raise_error(
+            OmniAuth::Authify::TokenValidationError, /Authentication Time \(auth_time\)/
+          )
+        end
+      end
+
       it "accepts a fresh auth_time when max_age is requested" do
         token = make_id_token(nonce: nonce)
 

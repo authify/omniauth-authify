@@ -26,12 +26,12 @@ require "cgi"
 #                            self-generated key)
 CLIENT_ID = ENV.fetch("SMOKE_CLIENT_ID")
 CLIENT_SECRET = ENV.fetch("SMOKE_CLIENT_SECRET")
-SITE = ENV.fetch("SMOKE_SITE", "http://localhost:4000")
+SITE = ENV.fetch("SMOKE_SITE", "https://localhost:4000")
 ORG = ENV.fetch("SMOKE_ORG", "test-org")
 
 # Render failures as JSON instead of the default Rack::ShowExceptions raise
 OmniAuth.config.on_failure = proc do |env|
-  type = env["omniauth.error_type"]
+  type = env["omniauth.error.type"] || env["omniauth.error_type"]
   error = env["omniauth.error"]
   message = error.respond_to?(:message) ? error.message : env["omniauth.error.message"].to_s
   query = "error=#{CGI.escape(type.to_s)}&message=#{CGI.escape(message.to_s)}"
@@ -80,7 +80,8 @@ class SmokeApp < Sinatra::Base
           expires_at: auth.credentials.expires_at,
           id_token: auth.credentials.id_token
         },
-        extra_id_info: auth.extra&.id_info&.to_h
+        extra_id_info: auth.extra&.id_info&.to_h,
+        extra_raw_info: auth.extra&.raw_info&.to_h
       )
     else
       JSON.pretty_generate(error: "no omniauth.auth in env",
